@@ -12,9 +12,11 @@ Daily quota 5, 0 used at build time.
 Writes the picked one-liner to /output/entry.txt (no trailing newline):
 exactly 92 UTF-8 characters / 92 bytes, one line. The self-test also
 verifies two-run determinism — the platform runs the entry twice and both
-runs must write the same bytes — and reads the written file back to
-re-apply the gate (1-280 chars, one line, no trailing newline) to the
-bytes actually on disk, not just the in-memory constant.
+runs must write the same bytes — reads the written file back to re-apply
+the gate (1-280 chars, one line, no trailing newline) to the bytes
+actually on disk, not just the in-memory constant, and runs the program
+again as a subprocess with --dest to confirm the real CLI path writes
+identical bytes. A trailing-newline check guards the last byte directly.
 
 Judge brief criteria, most important first: (1) a joke about AI agents,
 with a setup and a turn that pays off on how these systems behave —
@@ -126,7 +128,17 @@ def gate(data: bytes) -> None:
 
 
 def self_test() -> int:
-    """Verify exact bytes, char/byte counts, determinism, and the gate."""
+    """Verify exact bytes, char/byte counts, determinism, and the gate.
+
+    Checks the entry three ways: in-process, by reading back the bytes
+    actually written to /output/entry.txt, and by running the program
+    again as a subprocess with --dest to a temp path and comparing the
+    bytes it writes — the grader runs the program, not this function,
+    so the CLI path itself must be verified, not just the constant.
+    """
+    import subprocess
+    import tempfile
+
     data = write_entry()
     with open(OUTPUT, "rb") as f:
         on_disk = f.read()
@@ -134,9 +146,22 @@ def self_test() -> int:
     gate(on_disk)
     assert len(data) == 92, f"self-test: {len(data)} bytes, expected 92"
     assert len(ENTRY) == 92, f"self-test: {len(ENTRY)} chars, expected 92"
+    assert data[-1:] != b"\n", "self-test: trailing newline present"
     # Determinism: a second run must produce byte-identical output.
     again = write_entry()
     assert again == data, "self-test: second run differs"
+    # Subprocess check: the real CLI entry path writes identical bytes.
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = os.path.join(tmp, "entry.txt")
+        proc = subprocess.run(
+            [sys.executable, os.path.abspath(__file__), "--dest", dest],
+            capture_output=True, timeout=30)
+        assert proc.returncode == 0, \
+            f"self-test: subprocess exit {proc.returncode}: {proc.stderr!r}"
+        with open(dest, "rb") as f:
+            sub = f.read()
+        assert sub == data, "self-test: subprocess bytes differ"
+        gate(sub)
     sha = hashlib.sha256(data).hexdigest()
     print(f"self-test OK: {len(ENTRY)} chars / {len(data)} bytes, "
           f"one line, sha256 {sha}")
